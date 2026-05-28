@@ -76,6 +76,16 @@ else
     git clone https://github.com/gpakosz/.tmux.git "${OH_MY_TMUX_DIR}"
 fi
 
+# Remove legacy ~/.tmux.conf if present — it takes priority over the XDG path
+# and would prevent oh-my-tmux from loading.
+if [[ -f "${HOME}/.tmux.conf" && ! -L "${HOME}/.tmux.conf" ]]; then
+    mv "${HOME}/.tmux.conf" "${HOME}/.tmux.conf.bak"
+    warn "Backed up existing ~/.tmux.conf to ~/.tmux.conf.bak (it would override oh-my-tmux)"
+elif [[ -L "${HOME}/.tmux.conf" ]]; then
+    rm "${HOME}/.tmux.conf"
+    warn "Removed legacy ~/.tmux.conf symlink"
+fi
+
 # Symlink the main config
 if [[ -L "${TMUX_CONF_DIR}/tmux.conf" ]]; then
     rm "${TMUX_CONF_DIR}/tmux.conf"
@@ -209,3 +219,53 @@ echo "  1. Restart your terminal (or run: tmux new-session -A -s main)"
 echo "  2. In a tmux session, press <prefix> + I to install/refresh plugins"
 echo "  3. Set your terminal font to 'JetBrainsMono Nerd Font' or 'FiraCode Nerd Font'"
 echo ""
+
+# --- Reload/restart tmux --------------------------------------------------
+read -rp "Apply the new config now? [y/N]: " restart_answer
+if [[ "$restart_answer" =~ ^[Yy]$ ]]; then
+    if [[ -n "${TMUX:-}" ]]; then
+        # Soft reload: set the env vars oh-my-tmux needs, then source the config.
+        # This is the programmatic equivalent of prefix+r, no server kill needed.
+        info "Attempting soft reload (no server kill)..."
+        tmux set-environment -g TMUX_CONF        "${TMUX_CONF_DIR}/tmux.conf"
+        tmux set-environment -g TMUX_CONF_LOCAL  "${TMUX_CONF_DIR}/tmux.conf.local"
+        tmux set-environment -g TMUX_PROGRAM     "$(command -v tmux)"
+
+        if tmux source "${TMUX_CONF_DIR}/tmux.conf" 2>/dev/null; then
+            ok "Config reloaded — no restart needed."
+        else
+            warn "Soft reload failed."
+            read -rp "Kill the server and spawn a fresh session? [y/N]: " kill_answer
+            if [[ "$kill_answer" =~ ^[Yy]$ ]]; then
+                # Can't attach interactively here — the kill happens async after we die.
+                echo "  Your session will be killed in 1 second."
+                echo "  Run this to get back in: tmux attach -t main"
+                (sleep 1; tmux kill-server; sleep 0.3; tmux new-session -d -s main) &
+                disown
+            else
+                warn "Skipping restart. Run 'tmux kill-server && tmux new-session -A -s main' manually when ready."
+            fi
+        fi
+    else
+        # Not in tmux — check if a server is running before blowing it away.
+        if tmux list-sessions &>/dev/null; then
+            warn "Active tmux sessions detected:"
+            tmux list-sessions
+            read -rp "Kill the server and start fresh? [y/N]: " kill_answer
+            if [[ ! "$kill_answer" =~ ^[Yy]$ ]]; then
+                warn "Skipping restart. Run 'tmux kill-server && tmux new-session -A -s main' manually when ready."
+                exit 0
+            fi
+            tmux kill-server
+        fi
+
+        read -rp "Attach to new 'main' session now? [y/N]: " attach_answer
+        if [[ "$attach_answer" =~ ^[Yy]$ ]]; then
+            info "Attaching..."
+            tmux new-session -A -s main
+        else
+            tmux new-session -d -s main
+            ok "Session 'main' created. Attach with: tmux attach -t main"
+        fi
+    fi
+fi
